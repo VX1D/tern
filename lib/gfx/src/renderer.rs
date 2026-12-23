@@ -190,6 +190,9 @@ pub enum Pipe {
 	/// Pixel-aligned composites wholly inside their clips: a plain texture
 	/// copy with opacity.
 	CompBlit,
+	/// Standalone tiled images (`params.w < 0.0`), compiled with
+	/// `STANDALONE_IMAGE = true` so ordinary composites omit that branch.
+	CompImage,
 	/// The primitive uber-shader with a registered paint kind's paint.
 	Paint(PaintKind),
 }
@@ -491,6 +494,7 @@ pub struct Raster {
 	compact:            Option<Box<CompactRaster>>,
 	comp_pathless:      gpu::Pipeline,
 	comp_blit:          gpu::Pipeline,
+	comp_image:         gpu::Pipeline,
 	text:               gpu::Pipeline,
 	/// [`Pipe::TextLcd`]'s two passes, in order.
 	#[cfg(windows)]
@@ -2242,6 +2246,7 @@ impl Raster {
 			compact: None,
 			comp_pathless: target(&self.comp_pathless),
 			comp_blit: target(&self.comp_blit),
+			comp_image: target(&self.comp_image),
 			text: target(&self.text),
 			text_lcd: self.text_lcd.each_ref().map(target),
 			rect: target(&self.rect),
@@ -2336,6 +2341,13 @@ impl Raster {
 		};
 		let comp_normal = comp("stencil comp normal", over.color, false);
 		let comp_pathless = comp("stencil comp pathless", over.color, true);
+		let comp_image_desc = {
+			let mut desc = comp_normal.desc();
+			desc.label = "stencil comp image";
+			desc.constants = &[("STANDALONE_IMAGE", 1.0)];
+			desc
+		};
+		let [comp_image] = device.pipelines([comp_image_desc]);
 		let comp_blit = Spec {
 			label: "stencil comp blit",
 			layout: main_layout,
@@ -2530,6 +2542,7 @@ impl Raster {
 			prim_pathless,
 			comp_pathless,
 			comp_blit,
+			comp_image,
 			text,
 			#[cfg(windows)]
 			text_lcd: device.pipelines(text_lcd.each_ref().map(Spec::desc)),
@@ -2657,6 +2670,7 @@ impl Raster {
 			Pipe::CompactComp(mode) => self.compact.as_ref().unwrap().composite(mode),
 			Pipe::CompPathless => &self.comp_pathless,
 			Pipe::CompBlit => &self.comp_blit,
+			Pipe::CompImage => &self.comp_image,
 			Pipe::Text => &self.text,
 			#[cfg(windows)]
 			Pipe::TextLcd => &self.text_lcd[0],

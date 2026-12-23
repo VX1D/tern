@@ -136,10 +136,14 @@ fn comp_source_cov(p: vec2f, rect: vec4f, dx: vec2f, dy: vec2f) -> f32 {
 	return edge_cov(length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0));
 }
 
+// Standalone tiled images use a dedicated pipeline so ordinary layer and
+// backdrop composites keep their fragment shader smaller and lower-VGPR.
+override STANDALONE_IMAGE: bool = false;
+
 fn comp_color(in: COut, c: Comp, backdrop: bool) -> vec4f {
 	// Standalone images share one affine map across all their quads. Use
 	// the pixel center for texture sampling even when coverage is per sample.
-	if c.params.w < 0.0 {
+	if STANDALONE_IMAGE && c.params.w < 0.0 {
 		let pixel = floor(in.pos.xy) + vec2f(0.5) - g.viewport;
 		let texel = c.sr1.xy + c.sr0.xy * pixel.x + c.sr0.zw * pixel.y;
 		let dims = vec2f(textureDimensions(tex));

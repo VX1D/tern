@@ -730,7 +730,11 @@ impl Canvas {
 	pub(super) fn composite_scissor(&self, draw: &Draw, g: &Globals, scissor: [u32; 4]) -> [u32; 4] {
 		if !matches!(
 			draw.pipe,
-			Pipe::Comp(_) | Pipe::CompactComp(_) | Pipe::CompPathless | Pipe::CompBlit
+			Pipe::Comp(_)
+				| Pipe::CompactComp(_)
+				| Pipe::CompPathless
+				| Pipe::CompBlit
+				| Pipe::CompImage
 		) || g.edge <= 0.0
 		{
 			return scissor;
