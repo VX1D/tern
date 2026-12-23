@@ -58,7 +58,7 @@ fn mask_alpha(c: Comp, lp: vec2f) -> f32 {
 	} else {
 		t = conic_offset(lp, c.mask.xy, c.mask.z);
 	}
-	// Stop rows: offset, alpha, repeating flag.
+	// Stop rows: offset, alpha, repeating flag, inv_span (when > 0: uniform stops).
 	let base = u32(c.extra.z);
 	let n = u32(c.extra.w);
 	if n == 0u {
@@ -73,6 +73,19 @@ fn mask_alpha(c: Comp, lp: vec2f) -> f32 {
 	}
 	if t <= head.x {
 		return head.y;
+	}
+	if head.w > 0.0 {
+		let last_x = data[base + n - 1u].x;
+		if t >= last_x {
+			return data[base + n - 1u].y;
+		}
+		var idx = min(u32((t - head.x) * head.w), n - 2u);
+		if t < data[base + idx].x && idx > 0u {
+			idx -= 1u;
+		} else if t > data[base + idx + 1u].x && idx + 2u < n {
+			idx += 1u;
+		}
+		return stop_mix(data[base + idx], data[base + idx + 1u], t);
 	}
 	// The first stop at or past t ends the segment. A mask holds a few stops
 	// as a rule: up to four, a scan reads fewer rows than a binary search

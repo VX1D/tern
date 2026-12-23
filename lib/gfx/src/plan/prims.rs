@@ -33,6 +33,19 @@ pub(super) fn lcd_hash(hash: u64, surf: &Surf, cmd: &Cmd) -> u64 {
 	hash
 }
 
+/// Smallest minor/major corner-radius aspect ratio across rounded corners
+/// (1.0 when all corners are circular or sharp). Used as an exact lower-bound
+/// factor when culling `ShapeSet` items outside their AABBs.
+pub(super) fn radii_min_aspect(r: &Radii) -> f32 {
+	let mut min_aspect = 1.0_f32;
+	for c in [r.tl, r.tr, r.br, r.bl] {
+		if c.x > 1e-6 && c.y > 1e-6 {
+			min_aspect = min_aspect.min((c.x / c.y).min(c.y / c.x));
+		}
+	}
+	min_aspect
+}
+
 impl Canvas {
 	/// Plans top-level leaf command `at` of a fragment canvas's root surface
 	/// and records its item ([`Leaves`]), or defers it when the last plan
@@ -783,7 +796,8 @@ impl Canvas {
 		};
 		// A nonzero third field is an outline's width, negative for a band
 		// outside the contour; `drawn` yields no shape for one that is not
-		// positive.
+		// positive. The fourth field stores the smallest corner-radius aspect
+		// ratio across all drawn shapes (<= 1.0) for exact AABB culling.
 		let stroke = shape.stroke.map_or(0.0, |w| {
 			let w = w.clamp(0.0, 1.0e9);
 			match shape.align {
@@ -791,29 +805,34 @@ impl Canvas {
 				StrokeAlign::Outside => -w,
 			}
 		});
-		let base = self.push_data(&[[0.0, smoothness, stroke, 0.0]]);
+		let base = self.push_data(&[[0.0, smoothness, stroke, 1.0]]);
 		let mut count = 0;
+		let mut min_aspect = 1.0_f32;
 		for s in shape.drawn() {
-			self.push_shape_row(s.rect + shift, s.radii, s.exponent);
+			min_aspect = min_aspect.min(self.push_shape_row(s.rect + shift, s.radii, s.exponent));
 			count += 1;
 		}
 		self.bufs.data[base as usize][0] = count as f32;
+		self.bufs.data[base as usize][3] = min_aspect;
 		base
 	}
 
 	/// Pushes the record of a one-shape, unblended set of `rect`/`radii`
 	/// (their own exponent): what [`Self::push_shape`] writes for it.
 	pub(super) fn push_rrect_shape(&mut self, rect: Rect, radii: Radii) -> u32 {
-		let base = self.push_data(&[[1.0, 0.0, 0.0, 0.0]]);
-		self.push_shape_row(rect, radii, radii.exponent);
+		let base = self.push_data(&[[1.0, 0.0, 0.0, 1.0]]);
+		let min_aspect = self.push_shape_row(rect, radii, radii.exponent);
+		self.bufs.data[base as usize][3] = min_aspect;
 		base
 	}
 
-	/// One shape's rows of a shape record.
-	fn push_shape_row(&mut self, rect: Rect, radii: Radii, exponent: f32) {
-		let (r0, r1) = radii4(&radii.clamped(&rect));
+	/// One shape's rows of a shape record; returns its smallest corner aspect.
+	fn push_shape_row(&mut self, rect: Rect, radii: Radii, exponent: f32) -> f32 {
+		let clamped = radii.clamped(&rect);
+		let (r0, r1) = radii4(&clamped);
 		let exponent = crate::scene::drawn_exponent(exponent);
 		self.push_data(&[rect.to_array(), r0, r1, [exponent, 0.0, 0.0, 0.0]]);
+		radii_min_aspect(&clamped)
 	}
 
 	pub(super) fn push_shape_clip(&mut self, surf: &mut Surf, shape: &ShapeSet) {

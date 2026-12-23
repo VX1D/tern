@@ -16,6 +16,25 @@ fn glyph_rect(g: &GlyphInstance, slot: &GlyphSlot, offset: Vec2, glyph_scale: f3
 	Rect::new(g.x + offset.x + left, g.y + offset.y - top, w, h)
 }
 
+/// When `rows` holds more than four evenly spaced mask stops, returns
+/// `(n - 1) / (last - first)` so the shader can index the segment in O(1).
+pub(super) fn uniform_stop_inv_span(rows: &[[f32; 4]]) -> Option<f32> {
+	if rows.len() <= 4 {
+		return None;
+	}
+	let first = rows[0][0];
+	let last = rows[rows.len() - 1][0];
+	let span = last - first;
+	if !(span.is_finite() && span > 0.0) {
+		return None;
+	}
+	let step = span / (rows.len() - 1) as f32;
+	let tol = 1e-6 * span.max(1.0);
+	let uniform = (1..rows.len() - 1).all(|i| (rows[i][0] - (first + step * i as f32)).abs() <= tol);
+	let inv_span = (rows.len() - 1) as f32 / span;
+	(uniform && inv_span.is_finite() && inv_span > 0.0).then_some(inv_span)
+}
+
 impl Canvas {
 	/// Plans a glyph run whose command hashes to `hash`. An unclipped run
 	/// planned last frame with the same content, scale and anchor (under the
@@ -788,7 +807,9 @@ impl Canvas {
 	}
 
 	/// Mask kind, geometry (offset by `origin`), stop index and count. Stop
-	/// rows are `[offset, alpha, repeating, 0]`.
+	/// rows are `[offset, alpha, repeating, inv_span]` (`inv_span > 0` on the
+	/// first row enables O(1) lookup when more than four stops are evenly
+	/// spaced).
 	pub(super) fn push_mask(
 		&mut self,
 		mask: Option<&Mask>,
@@ -817,7 +838,8 @@ impl Canvas {
 		if stops.is_empty() {
 			return (0.0, [0.0; 4], 0.0, 0.0);
 		}
-		let base = self.bufs.data.len() as f32;
+		let base_idx = self.bufs.data.len();
+		let base = base_idx as f32;
 		let mut prev = f32::NEG_INFINITY;
 		for (o, a) in stops {
 			let o = o.max(prev);
@@ -826,6 +848,9 @@ impl Canvas {
 				.bufs
 				.data
 				.push([o, a.clamp(0.0, 1.0), flag(repeating), 0.0]);
+		}
+		if let Some(inv_span) = uniform_stop_inv_span(&self.bufs.data[base_idx..]) {
+			self.bufs.data[base_idx][3] = inv_span;
 		}
 		(k, geo, base, stops.len() as f32)
 	}

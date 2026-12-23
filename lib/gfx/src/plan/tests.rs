@@ -425,6 +425,57 @@ fn held_layers_keep_their_density_under_magnification() {
 	);
 }
 
+#[test]
+fn shape_header_stores_min_corner_aspect() {
+	let rect = Rect::new(0.0, 0.0, 100.0, 40.0);
+	assert_eq!(prims::radii_min_aspect(&Radii::all(12.0).clamped(&rect)), 1.0);
+	assert_eq!(prims::radii_min_aspect(&Radii::ZERO.clamped(&rect)), 1.0);
+
+	let ellip = Radii {
+		tl:       Vec2::new(20.0, 10.0),
+		tr:       Vec2::new(20.0, 10.0),
+		br:       Vec2::new(20.0, 10.0),
+		bl:       Vec2::new(20.0, 10.0),
+		exponent: 2.0,
+	};
+	assert!((prims::radii_min_aspect(&ellip.clamped(&rect)) - 0.5).abs() < 1e-6);
+
+	// CSS border-radius clamping scales both axes uniformly, preserving aspect
+	// ratio.
+	let tall_corner = Radii {
+		tl:       Vec2::new(40.0, 40.0),
+		tr:       Vec2::ZERO,
+		br:       Vec2::ZERO,
+		bl:       Vec2::ZERO,
+		exponent: 2.0,
+	};
+	let clamped = tall_corner.clamped(&Rect::new(0.0, 0.0, 100.0, 20.0));
+	assert_eq!(clamped.tl, Vec2::new(20.0, 20.0));
+	assert_eq!(prims::radii_min_aspect(&clamped), 1.0);
+}
+
+#[test]
+fn push_mask_marks_uniform_stops_for_o1_lookup() {
+	let n = 12usize;
+	let uniform_rows: Vec<[f32; 4]> = (0..n)
+		.map(|i| [i as f32 / (n - 1) as f32, 0.5, 0.0, 0.0])
+		.collect();
+	let inv_span = content::uniform_stop_inv_span(&uniform_rows).expect("uniform stops");
+	assert!((inv_span - (n - 1) as f32).abs() < 1e-5, "got {inv_span}");
+
+	let uneven_rows: Vec<[f32; 4]> = [0.0, 0.1, 0.4, 0.9, 1.0]
+		.into_iter()
+		.map(|o| [o, 0.5, 0.0, 0.0])
+		.collect();
+	assert_eq!(content::uniform_stop_inv_span(&uneven_rows), None);
+
+	let short_rows: Vec<[f32; 4]> = [0.0, 0.5, 1.0]
+		.into_iter()
+		.map(|o| [o, 0.5, 0.0, 0.0])
+		.collect();
+	assert_eq!(content::uniform_stop_inv_span(&short_rows), None);
+}
+
 /// An original image filling `[0, w] x [0, h]` user units.
 #[derive(Debug)]
 struct TestImage {

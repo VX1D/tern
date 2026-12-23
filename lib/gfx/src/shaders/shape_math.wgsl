@@ -138,12 +138,17 @@ const SHAPE_MIN_BLEND: f32 = 2.0;
 fn shape_smooth_union(a: vec3f, b: vec3f, smoothness: f32) -> vec3f {
 	var k = smoothness;
 	if k < SHAPE_MIN_BLEND {
-		let c = dot(shape_unit(a.xy), shape_unit(b.xy));
+		// `b.xy` comes from `shape_rrect_sample`, which always returns a unit normal.
+		let c = dot(shape_unit(a.xy), b.xy);
 		let crossing = clamp((1.0 - c) * 16.0, 0.0, 1.0) * clamp((c + 1.0) * 4.0, 0.0, 1.0);
 		k = max(k, SHAPE_MIN_BLEND * crossing);
 	}
 	if k <= 1e-6 {
 		return select(b, a, a.z <= b.z);
+	}
+	// Avoid mix(b, a, 1.0) rounding away from `a` via b + (a - b) when b is far.
+	if b.z - a.z >= k {
+		return a;
 	}
 	let h = clamp(0.5 + 0.5 * (b.z - a.z) / k, 0.0, 1.0);
 	return vec3f(mix(b.xy, a.xy, h), mix(b.z, a.z, h) - k * h * (1.0 - h));
