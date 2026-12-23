@@ -617,6 +617,11 @@ impl Canvas {
 			lcd: false,
 			#[cfg(windows)]
 			lcd_opaque: None,
+			opaque: if clear.0[3] >= 1.0 {
+				Rect::from_origin_size(origin, Size::new(size[0] / scale, size[1] / scale))
+			} else {
+				Rect::ZERO
+			},
 			clips: Vec::new(),
 			segs: Vec::new(),
 			depth,
@@ -682,6 +687,7 @@ impl Canvas {
 			if surf.lcd {
 				self.track_lcd_background(surf, scene, cmd);
 			}
+			self.track_opaque(surf, scene, cmd);
 			match cmd {
 				Cmd::PopLayer => {
 					if !top {
@@ -691,6 +697,9 @@ impl Canvas {
 				Cmd::PushLayer(layer) => {
 					let layer = sh.slots.resolve(scene.data.layer(*layer));
 					self.plan_layer(cx, sh, cursor, surf, &layer, top);
+					if layer.blend != BlendMode::Normal {
+						surf.opaque = Rect::ZERO;
+					}
 					#[cfg(windows)]
 					if layer.blend != BlendMode::Normal || layer.reads_backdrop() {
 						surf.lcd_opaque = None;

@@ -425,6 +425,40 @@ fn held_layers_keep_their_density_under_magnification() {
 	);
 }
 
+#[test]
+fn opaque_punch_only_skips_alpha_preserving_filters() {
+	let id_matrix =
+		[[1.0, 0.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0, 0.0], [
+			0.0, 0.0, 0.0, 1.0, 0.0,
+		]];
+	let neg_rgb_alpha = [id_matrix[0], id_matrix[1], id_matrix[2], [-0.5, 0.0, 0.0, 1.5, 0.5]];
+	let pos_rgb_alpha = [id_matrix[0], id_matrix[1], id_matrix[2], [0.2, 0.0, 0.0, 1.0, 0.0]];
+	let low_alpha = [id_matrix[0], id_matrix[1], id_matrix[2], [0.0, 0.0, 0.0, 0.9, 0.0]];
+	let nan_alpha = [id_matrix[0], id_matrix[1], id_matrix[2], [0.0, 0.0, 0.0, f32::NAN, 1.0]];
+
+	assert!(Canvas::filters_preserve_opaque(&[]));
+	assert!(Canvas::filters_preserve_opaque(&[
+		Filter::Blur(8.0),
+		Filter::Saturate(1.5),
+		Filter::Brightness(2.0),
+		Filter::Glass(crate::Glass::new(0.5, false)),
+		Filter::Opacity(1.0),
+		Filter::ColorMatrix(id_matrix),
+	]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::Opacity(0.5)]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::Opacity(f32::NAN)]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::ColorMatrix(neg_rgb_alpha)]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::ColorMatrix(pos_rgb_alpha)]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::ColorMatrix(low_alpha)]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::ColorMatrix(nan_alpha)]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::LuminanceToAlpha]));
+	assert!(!Canvas::filters_preserve_opaque(&[Filter::Blur(4.0), Filter::DropShadow {
+		offset: Vec2::new(0.0, 2.0),
+		sigma:  4.0,
+		color:  Rgba::BLACK,
+	},]));
+}
+
 /// An original image filling `[0, w] x [0, h]` user units.
 #[derive(Debug)]
 struct TestImage {

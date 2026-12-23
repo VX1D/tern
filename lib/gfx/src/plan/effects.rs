@@ -123,6 +123,23 @@ impl Canvas {
 		let tw = (rw + 2 * margin).min(fit);
 		let th = (rh + 2 * margin).min(fit);
 		let tex_origin = [rx0 - margin as f32, ry0 - margin as f32];
+		let fx0 = (rx0 - margin as f32).max(0.0);
+		let fy0 = (ry0 - margin as f32).max(0.0);
+		let fx1 = (rx1 + margin as f32).min(parent.extent[0] as f32);
+		let fy1 = (ry1 + margin as f32).min(parent.extent[1] as f32);
+		let extracted = Rect::new(
+			parent.origin[0] + fx0 / scale,
+			parent.origin[1] + fy0 / scale,
+			(fx1 - fx0) / scale,
+			(fy1 - fy0) / scale,
+		);
+		let skip_punch = !sense_only
+			&& !vibrant
+			&& parent.opaque.contains_rect(&extracted)
+			&& Self::filters_preserve_opaque(filters);
+		if !skip_punch && !sense_only && !vibrant {
+			parent.opaque = Rect::ZERO;
+		}
 		// The region actually read, in the parent's logical px.
 		let read = Rect::new(
 			parent.origin[0] + rx0 / scale,
@@ -257,10 +274,11 @@ impl Canvas {
 				margin,
 				ext: [tw, th],
 				tex_origin: Vec2::from(tex_origin),
-				// The punch and composite pushed below.
-				comps: if sense_only || vibrant {
+				// The punch (unless skipped for an opaque result) and composite
+				// pushed below.
+				comps: if sense_only || vibrant || (seed && skip_punch) {
 					[usize::MAX; 2]
-				} else if seed {
+				} else if seed || skip_punch {
 					[self.bufs.comps.len(), usize::MAX]
 				} else {
 					[self.bufs.comps.len(), self.bufs.comps.len() + 1]
@@ -358,8 +376,10 @@ impl Canvas {
 		// window's page), the unfiltered content must not show through it.
 		// The punch clears what the composite leaves of them (see mode 3 in
 		// `composite.wgsl`); over an opaque result it clears nothing.
-		let punch = Comp { params: [opacity, 3.0, parent.packed_clip(), mask_kind], ..comp };
-		self.push_comp(parent, punch, Pipe::Comp(BlendMode::DestinationOut), out);
+		if !skip_punch {
+			let punch = Comp { params: [opacity, 3.0, parent.packed_clip(), mask_kind], ..comp };
+			self.push_comp(parent, punch, Pipe::Comp(BlendMode::DestinationOut), out);
+		}
 		// Seeding glass draws the result into its own raster instead.
 		if !seed {
 			self.push_comp(parent, comp, Pipe::Comp(BlendMode::Normal), out);
@@ -389,6 +409,23 @@ impl Canvas {
 		}
 		self.finish_item(sh, parent, mix(key, how));
 		Some(planned)
+	}
+
+	/// Whether every filter in `filters` maps an opaque (`alpha == 1.0`) clamped
+	/// backdrop region to an opaque result, so `punch` (`DestinationOut`) is an
+	/// exact no-op.
+	pub(super) fn filters_preserve_opaque(filters: &[Filter]) -> bool {
+		filters.iter().all(|f| match f {
+			Filter::Blur(_) | Filter::Saturate(_) | Filter::Brightness(_) | Filter::Glass(_) => true,
+			Filter::Opacity(v) => *v >= 1.0,
+			// Require zero RGB weights so HDR / out-of-gamut RGB from earlier
+			// filters (such as `Brightness(> 1.0)`) cannot lower alpha below 1.
+			Filter::ColorMatrix(m) => {
+				let r = m[3];
+				r[0] == 0.0 && r[1] == 0.0 && r[2] == 0.0 && r[3] + r[4] >= 1.0
+			},
+			_ => false,
+		})
 	}
 
 	/// Plans glass `layer` (a backdrop filter, no filter, vibrant ink

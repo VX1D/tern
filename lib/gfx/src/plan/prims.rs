@@ -122,6 +122,68 @@ impl Canvas {
 		});
 	}
 
+	/// Tracks a conservative region of `surf` whose every texel is proven
+	/// opaque (`alpha == 1.0`). Source-over leaves cannot lower alpha; adjacent
+	/// full-span sharp fills merge so striped/tiled backgrounds stay opaque.
+	pub(super) fn track_opaque(&self, surf: &mut Surf, scene: &Scene, cmd: &Cmd) {
+		let Cmd::Fill { rect, radii, paint: crate::scene::PaintRef::Solid(color) } = cmd else {
+			return;
+		};
+		if surf.alpha != 1.0 || color.a() < 1.0 || rect.is_empty() {
+			return;
+		}
+		let rect = *rect + surf.offset;
+		let radii = radii.get(scene).clamped(&rect);
+		let radius = [radii.tl, radii.tr, radii.br, radii.bl]
+			.into_iter()
+			.fold(0.0_f32, |m, c| m.max(c.max_element()));
+		let pad = if radii.is_zero() && surf.pixel_aligned(rect) {
+			0.0
+		} else {
+			self.clip_pad(surf)
+		};
+		let mut covered = rect.outset(-radius - pad).intersect(&surf.bounds);
+		for clip in &surf.clips {
+			let Some(inner) = clip.inner.filter(|r| r.lo.cmplt(r.hi).all()) else {
+				return;
+			};
+			covered = covered.intersect(&Rect::from_corners(inner.lo, inner.hi));
+		}
+		if covered.is_empty() {
+			return;
+		}
+		let o = surf.opaque;
+		surf.opaque = if o.is_empty() {
+			covered
+		} else if covered.y <= o.y
+			&& covered.bottom() >= o.bottom()
+			&& covered.x <= o.right()
+			&& covered.right() >= o.x
+		{
+			Rect::new(
+				o.x.min(covered.x),
+				o.y,
+				o.right().max(covered.right()) - o.x.min(covered.x),
+				o.h,
+			)
+		} else if covered.x <= o.x
+			&& covered.right() >= o.right()
+			&& covered.y <= o.bottom()
+			&& covered.bottom() >= o.y
+		{
+			Rect::new(
+				o.x,
+				o.y.min(covered.y),
+				o.w,
+				o.bottom().max(covered.bottom()) - o.y.min(covered.y),
+			)
+		} else if covered.w * covered.h > o.w * o.h {
+			covered
+		} else {
+			o
+		};
+	}
+
 	/// Keeps a conservative opaque interior. Source-over leaves cannot make
 	/// it translucent; layers that can replace the backdrop clear the proof.
 	#[cfg(windows)]

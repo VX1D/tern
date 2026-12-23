@@ -661,6 +661,9 @@ pub(super) struct Surf {
 	/// One region already known to be opaque, for component-alpha text.
 	#[cfg(windows)]
 	pub(super) lcd_opaque:    Option<Rect>,
+	/// Conservative region where every drawn texel is guaranteed opaque
+	/// (`alpha == 1.0`), allowing opaque backdrops to skip their `punch` pass.
+	pub(super) opaque:        Rect,
 	/// Clip stack; each entry is the intersection of the whole chain.
 	pub(super) clips:         Vec<ClipEntry>,
 	pub(super) segs:          Vec<Seg>,
