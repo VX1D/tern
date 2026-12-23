@@ -158,6 +158,9 @@ pub enum Pipe {
 	/// Solid, untransformed atlas text without the other primitives' shading
 	/// occupying shader registers.
 	Text,
+	/// Solid, untransformed atlas text packed 8 glyphs (16 bytes each) per
+	/// `Prim` slot with a shared per-run header in `data`.
+	TextPacked,
 	/// [`Pipe::Text`] with `ClearType` glyphs among it: two passes per draw
 	/// ([`Raster::passes`]), the first darkening each channel of the
 	/// target by its own coverage, the second adding the ink.
@@ -492,6 +495,7 @@ pub struct Raster {
 	comp_pathless:      gpu::Pipeline,
 	comp_blit:          gpu::Pipeline,
 	text:               gpu::Pipeline,
+	text_packed:        gpu::Pipeline,
 	/// [`Pipe::TextLcd`]'s two passes, in order.
 	#[cfg(windows)]
 	text_lcd:           [gpu::Pipeline; 2],
@@ -2243,6 +2247,7 @@ impl Raster {
 			comp_pathless: target(&self.comp_pathless),
 			comp_blit: target(&self.comp_blit),
 			text: target(&self.text),
+			text_packed: target(&self.text_packed),
 			text_lcd: self.text_lcd.each_ref().map(target),
 			rect: target(&self.rect),
 			fill: target(&self.fill),
@@ -2419,6 +2424,7 @@ impl Raster {
 			pathless: true,
 		};
 		let text = simple("stencil text", "vs_prim", "fs_text");
+		let text_packed = simple("stencil text packed", "vs_text_packed", "fs_text_packed");
 		// Component alpha with one source a pass (no dual-source blending):
 		// the first pass multiplies each channel of the target by one minus
 		// its coverage, the second adds the ink, so each channel blends over
@@ -2484,6 +2490,7 @@ impl Raster {
 			comp_pathless,
 			comp_blit,
 			text,
+			text_packed,
 			rect,
 			fill,
 			solid,
@@ -2506,6 +2513,7 @@ impl Raster {
 			comp_pathless,
 			comp_blit,
 			text,
+			text_packed,
 			rect,
 			fill,
 			solid,
@@ -2531,6 +2539,7 @@ impl Raster {
 			comp_pathless,
 			comp_blit,
 			text,
+			text_packed,
 			#[cfg(windows)]
 			text_lcd: device.pipelines(text_lcd.each_ref().map(Spec::desc)),
 			rect,
@@ -2658,6 +2667,7 @@ impl Raster {
 			Pipe::CompPathless => &self.comp_pathless,
 			Pipe::CompBlit => &self.comp_blit,
 			Pipe::Text => &self.text,
+			Pipe::TextPacked => &self.text_packed,
 			#[cfg(windows)]
 			Pipe::TextLcd => &self.text_lcd[0],
 			Pipe::Rect => &self.rect,

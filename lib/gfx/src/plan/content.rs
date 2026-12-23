@@ -106,27 +106,178 @@ impl Canvas {
 			// shift is a single (possibly overlapping) move; a stable run
 			// just advances the cursor at its existing GPU instance index.
 			if visible && (run.prims.is_empty() || run.prims.start >= start) {
-				let len = run.prims.len();
-				if len != 0 && run.prims.start != start {
-					self
-						.bufs
-						.prims
-						.copy_within(run.prims.start as usize..run.prims.end as usize, start as usize);
+				if let Some(packed) = run.packed {
+					if pipe == Pipe::Text && self.bufs.data.len() == packed.hdr as usize {
+						debug_assert_eq!(surf.scale, glyph_scale);
+						let (kept, _) = run
+							.span
+							.map_or((surf.clips.len(), true), |s| kept_clips(&surf.clips, &s));
+						let clip = clip_index(&surf.clips[..kept], kept);
+						self.bufs.data.push(color.0);
+						self
+							.bufs
+							.data
+							.push([f32::from_bits(clip), glyph_scale, 0.0, 0.0]);
+						let len = run.prims.len();
+						if len != 0 && run.prims.start != start {
+							self.bufs.prims.copy_within(
+								run.prims.start as usize..run.prims.end as usize,
+								start as usize,
+							);
+						}
+						self.bufs.prim_count += len;
+						let end = self.bufs.prim_count as u32;
+						run.prims = start..end;
+						run.wrote = GlyphWrites::Uniform { clip, paint: paint_idx };
+						if let Some(bounds) = run.bounds {
+							surf.touch(bounds);
+							surf.add_draw(
+								Pipe::TextPacked,
+								Tex::Dummy,
+								(start * 8)..(start * 8 + packed.count),
+								bounds,
+							);
+						}
+						self.bufs.runs.entries[ordinal] = Some(run);
+						return;
+					}
+				} else {
+					let len = run.prims.len();
+					if len != 0 && run.prims.start != start {
+						self
+							.bufs
+							.prims
+							.copy_within(run.prims.start as usize..run.prims.end as usize, start as usize);
+					}
+					self.bufs.prim_count += len;
+					let end = self.bufs.prim_count as u32;
+					run.prims = start..end;
+					self.clip_run(surf, start, run.span, &mut run.wrote, paint_idx);
+					// Its pages were marked used by the prepass (`Canvas::prepare`).
+					if let Some(bounds) = run.bounds {
+						surf.touch(bounds);
+						self.draw_glyphs(surf, start..end, bounds, pipe, run.lcd);
+					}
+					self.bufs.runs.entries[ordinal] = Some(run);
+					return;
 				}
-				self.bufs.prim_count += len;
-				let end = self.bufs.prim_count as u32;
-				run.prims = start..end;
-				self.clip_run(surf, start, run.span, &mut run.wrote, paint_idx);
-				// Its pages were marked used by the prepass (`Canvas::prepare`).
-				if let Some(bounds) = run.bounds {
-					surf.touch(bounds);
-					self.draw_glyphs(surf, start..end, bounds, pipe, run.lcd);
-				}
-				self.bufs.runs.entries[ordinal] = Some(run);
-				return;
 			}
 		}
 		let missing = self.bufs.missing;
+		let hdr_row = self.bufs.data.len();
+		#[cfg(windows)]
+		let no_subpixel = subpixel.is_none();
+		#[cfg(not(windows))]
+		let no_subpixel = true;
+		let try_pack = pipe == Pipe::Text
+			&& no_subpixel
+			&& hdr_row + 1 < 16384
+			&& glyph_scale.is_finite()
+			&& glyph_scale > 0.0;
+		if try_pack {
+			debug_assert_eq!(surf.scale, glyph_scale);
+			let mut bounds: Option<Rect> = None;
+			let mut span: Option<Span> = None;
+			let mut clipped = false;
+			let mut pack_ok = true;
+			let mut count = 0u32;
+			let mut lanes = [[0u32; 4]; 8];
+			let mut lane = 0usize;
+			let hdr = hdr_row as u32;
+			for g in &scene.glyphs[range.clone()] {
+				let slot = match sh.atlas.lookup(g.key) {
+					Lookup::Placed(slot) => slot,
+					Lookup::Inkless => continue,
+					Lookup::Absent => {
+						self.bufs.missing += 1;
+						continue;
+					},
+				};
+				let ink = glyph_rect(g, &slot, surf.offset, glyph_scale);
+				if !ink.intersects(&vis) {
+					clipped = true;
+					continue;
+				}
+				if slot.x >= 2048
+					|| slot.y >= 2048
+					|| slot.w >= 2048
+					|| slot.h >= 2048
+					|| slot.page >= 32
+					|| !ink.x.is_finite()
+					|| !ink.y.is_finite()
+				{
+					pack_ok = false;
+					break;
+				}
+				if !(ink.x + ink.w > ink.x && ink.y + ink.h > ink.y) {
+					clipped = true;
+				}
+				let colored = u32::from(slot.format.rgba());
+				lanes[lane] = [
+					ink.x.to_bits(),
+					ink.y.to_bits(),
+					slot.x | (slot.y << 11) | (slot.page << 22) | (colored << 27) | ((hdr & 0xf) << 28),
+					slot.w | (slot.h << 11) | (((hdr >> 4) & 0x3ff) << 22),
+				];
+				lane += 1;
+				count += 1;
+				if lane == 8 {
+					self.bufs.push_instance(bytemuck::cast::<_, Prim>(lanes));
+					lane = 0;
+				}
+				span = Some(match span {
+					Some(span) => span.with(&ink),
+					None => Span::of(&ink),
+				});
+				bounds = Some(bounds.map_or(ink, |r| r.union(&ink)));
+			}
+			if pack_ok {
+				let (kept, _) = span.map_or((surf.clips.len(), true), |s| kept_clips(&surf.clips, &s));
+				if lane != 0 {
+					for l in &mut lanes[lane..] {
+						*l = [0; 4];
+					}
+					self.bufs.push_instance(bytemuck::cast::<_, Prim>(lanes));
+				}
+				let end = self.bufs.prim_count as u32;
+				let clip = clip_index(&surf.clips[..kept], kept);
+				if let Some(bounds) = bounds {
+					self.bufs.data.push(color.0);
+					self
+						.bufs
+						.data
+						.push([f32::from_bits(clip), glyph_scale, 0.0, 0.0]);
+					surf.touch(bounds);
+					surf.add_draw(
+						Pipe::TextPacked,
+						Tex::Dummy,
+						(start * 8)..(start * 8 + count),
+						bounds,
+					);
+				}
+				surf.missing |= self.bufs.missing != missing;
+				if self.bufs.missing == missing {
+					self.bufs.runs.entries[ordinal] = Some(GlyphRun {
+						key,
+						prims: start..end,
+						packed: bounds.map(|_| PackedRun { count, hdr }),
+						bounds,
+						epoch,
+						span,
+						wrote: GlyphWrites::Uniform { clip, paint: paint_idx },
+						vis,
+						clipped,
+						full: if clipped { None } else { span },
+						lcd: false,
+					});
+				}
+				return;
+			}
+			// Fallback to full `Prim` encoding (atlas/header limit or unsettled
+			// clip).
+			self.bufs.prim_count = start as usize;
+			self.bufs.missing = missing;
+		}
 		let mut bounds: Option<Rect> = None;
 		let mut span: Option<Span> = None;
 		let mut clipped = false;
@@ -251,6 +402,7 @@ impl Canvas {
 			self.bufs.runs.entries[ordinal] = Some(GlyphRun {
 				key,
 				prims: start..end,
+				packed: None,
 				bounds,
 				epoch,
 				span,

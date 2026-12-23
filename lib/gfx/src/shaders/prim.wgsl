@@ -748,6 +748,76 @@ fn fs_text(in: VOut) -> @location(0) vec4f {
 	return select(pr.color * texel.r, texel * pr.color.a, pr.kind == 3u) * clip;
 }
 
+// Packed solid atlas text: eight 16-byte glyphs share each 128-byte Prim
+// slot, cutting vertex SSBO traffic and cache footprint by 8x.
+struct TextOut {
+	@builtin(position) pos: vec4f,
+	@location(0) @interpolate(perspective, SAMPLING) p: vec2f,
+	@location(1) @interpolate(flat) uv: vec4f,
+	@location(2) @interpolate(flat) origin_page: vec4f,
+	@location(3) @interpolate(flat) color: vec4f,
+	@location(4) @interpolate(flat) clip: u32,
+};
+
+fn packed_glyph(idx: u32) -> vec4u {
+	let pr = prims[idx >> 3u];
+	let lane = idx & 7u;
+	if lane == 0u { return bitcast<vec4u>(pr.quad); }
+	if lane == 1u { return bitcast<vec4u>(pr.rect); }
+	if lane == 2u { return bitcast<vec4u>(pr.r0); }
+	if lane == 3u { return bitcast<vec4u>(pr.r1); }
+	if lane == 4u { return bitcast<vec4u>(pr.p0); }
+	if lane == 5u { return bitcast<vec4u>(pr.p1); }
+	if lane == 6u { return bitcast<vec4u>(pr.color); }
+	return vec4u(pr.kind, pr.paint, pr.clip, pr.extra);
+}
+
+@vertex
+fn vs_text_packed(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> TextOut {
+	let gw = packed_glyph(i);
+	let x = bitcast<f32>(gw.x);
+	let y = bitcast<f32>(gw.y);
+	let sx = f32(gw.z & 0x7ffu);
+	let sy = f32((gw.z >> 11u) & 0x7ffu);
+	let page = f32((gw.z >> 22u) & 0x1fu);
+	let colored = f32((gw.z >> 27u) & 1u);
+	let hdr = ((gw.z >> 28u) & 0xfu) | (((gw.w >> 22u) & 0x3ffu) << 4u);
+	let sw = f32(gw.w & 0x7ffu);
+	let sh = f32((gw.w >> 11u) & 0x7ffu);
+	let color = data[hdr];
+	let info = data[hdr + 1u];
+	let p = vec2f(x, y) + quad_corner(v) * (vec2f(sw, sh) / info.y);
+	var o: TextOut;
+	o.pos = vec4f(to_ndc(p), 0.0, 1.0);
+	o.p = p;
+	o.uv = vec4f(sx, sy, sw, sh);
+	o.origin_page = vec4f(x, y, page, colored);
+	o.color = color;
+	o.clip = bitcast<u32>(info.x);
+	return o;
+}
+
+@fragment
+fn fs_text_packed(in: TextOut) -> @location(0) vec4f {
+	var clip = 1.0;
+	if in.clip != NONE {
+		clip = clip_cov(in.clip, in.p);
+		if clip <= 0.0 {
+			discard;
+		}
+	}
+	let uv = in.uv;
+	let pc = pixel_center(in.p);
+	// `Pipe::TextPacked` is only planned when `surf.scale == glyph_scale`, so `g.scale` matches `info.y`.
+	let local = clamp(floor((pc - in.origin_page.xy) * g.scale), vec2f(0.0), uv.zw - vec2f(1.0));
+	if in.origin_page.w > 0.5 {
+		let texel = textureLoad(color_atlas, vec2i(uv.xy + local), i32(in.origin_page.z), 0);
+		return texel * (in.color.a * clip);
+	}
+	let texel = textureLoad(mono_atlas, vec2i(uv.xy + local), i32(in.origin_page.z), 0).r;
+	return in.color * (texel * clip);
+}
+
 // Text over an opaque backing with ClearType glyphs (11) among it
 // (`Pipe::TextLcd`, Windows) blends each channel over by its own coverage in
 // two passes: `fs_text_lcd_darken` scales the target by one minus the

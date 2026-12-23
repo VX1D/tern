@@ -393,6 +393,16 @@ pub(super) enum GlyphWrites {
 	Mixed { stack: Range<usize>, paint: u32 },
 }
 
+/// Metadata of a glyph run packed 8 glyphs per `Prim` slot
+/// (`Pipe::TextPacked`).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PackedRun {
+	/// Number of packed glyphs stored across `GlyphRun::prims`.
+	pub(super) count: u32,
+	/// Data row holding `[color, [clip, glyph_scale, 0, 0]]`.
+	pub(super) hdr:   u32,
+}
+
 /// A planned glyph run's instances, kept for reuse by the next plan's
 /// identical run (`Canvas::glyph_run`).
 #[derive(Debug)]
@@ -400,6 +410,8 @@ pub(super) struct GlyphRun {
 	pub(super) key:     GlyphRunKey,
 	/// Its dense instance range in the plan buffer.
 	pub(super) prims:   Range<u32>,
+	/// Set when `prims` holds 8 packed 16-byte glyphs per `Prim`.
+	pub(super) packed:  Option<PackedRun>,
 	/// Bounds of the emitted glyphs.
 	pub(super) bounds:  Option<Rect>,
 	/// Atlas epoch its slots were read under.
