@@ -51,32 +51,91 @@ fn variable_blur(device: vec2f) -> vec4f {
 	var ratio = exp(-0.5 * normalized_step * normalized_step);
 	let ratio_step = ratio * ratio;
 	var weight = 1.0;
-	var i = 1;
-	while (i <= radius) {
-		weight *= ratio;
-		ratio *= ratio_step;
-		var w = weight;
-		if interior {
-			// A linear fetch between adjacent texels evaluates both Gaussian
-			// weights at once. Sparse taps aren't adjacent; keep them separate.
-			var distance = spacing * f32(i);
-			if spacing == 1.0 && i < radius {
+	// Keep the projection and boundary checks out of the interior loop.
+	if interior {
+		if spacing == 1.0 {
+			var i = 1;
+			while (i <= radius) {
 				weight *= ratio;
 				ratio *= ratio_step;
-				w += weight;
-				distance += weight / max(w, 1e-20);
-				i++;
+				var w = weight;
+				// A linear fetch between adjacent texels evaluates both Gaussian
+				// weights at once.
+				var distance = f32(i);
+				if i < radius {
+					weight *= ratio;
+					ratio *= ratio_step;
+					w += weight;
+					distance += weight / max(w, 1e-20);
+					i++;
+				}
+				let offset = axis * distance;
+				let lo = textureSampleLevel(src, lin, (device + at - offset) * inv_size, 0.0);
+				let hi = textureSampleLevel(src, lin, (device + at + offset) * inv_size, 0.0);
+				sum += (lo + hi) * w;
+				weights += 2.0 * w;
+				i += 1;
 			}
-			let offset = axis * distance;
-			let lo = textureSampleLevel(src, lin, (device + at - offset) * inv_size, 0.0);
-			let hi = textureSampleLevel(src, lin, (device + at + offset) * inv_size, 0.0);
-			sum += (lo + hi) * w;
 		} else {
-			let offset = step * f32(i);
-			sum += (spatial_sample_local_at(local.xy - offset, at) + spatial_sample_local_at(local.xy + offset, at)) * w;
+			var i = 1;
+			while (i <= radius) {
+				weight *= ratio;
+				ratio *= ratio_step;
+				let offset = axis * (spacing * f32(i));
+				let lo = textureSampleLevel(src, lin, (device + at - offset) * inv_size, 0.0);
+				let hi = textureSampleLevel(src, lin, (device + at + offset) * inv_size, 0.0);
+				sum += (lo + hi) * weight;
+				weights += 2.0 * weight;
+				i += 1;
+			}
 		}
-		weights += 2.0 * w;
-		i += 1;
+	} else {
+		// Under a homography, a line segment whose endpoints both sit inside
+		// the positive-z half-space and inside the source extent lies wholly
+		// inside the source extent, so per-tap clamping can be skipped.
+		let horiz = fp.n == 0;
+		let c_move = select(fp.v[12].xyz, fp.v[11].xyz, horiz);
+		let c_fix = select(fp.v[11].xyz, fp.v[12].xyz, horiz);
+		let p_fix = c_fix * select(local.x, local.y, horiz) + fp.v[13].xyz;
+		let coord = select(local.y, local.x, horiz);
+		let step_s = spacing / axis_length;
+		let s = fp.v[5].z;
+		let o = fp.v[6].xy;
+		let b = fp.v[5].xy;
+		let extent = fp.v[6].zw;
+		let hi_bound = extent - vec2f(0.5);
+		let pe0 = p_fix + c_move * (coord - step_s * f32(radius));
+		let pe1 = p_fix + c_move * (coord + step_s * f32(radius));
+		let d0 = (pe0.xy / pe0.z - o) * s - b;
+		let d1 = (pe1.xy / pe1.z - o) * s - b;
+		let p_interior = pe0.z > 1e-6 && pe1.z > 1e-6 && all(extent > vec2f(0.0))
+			&& all(d0 >= vec2f(0.5)) && all(d0 <= hi_bound)
+			&& all(d1 >= vec2f(0.5)) && all(d1 <= hi_bound);
+		if p_interior {
+			var i = 1;
+			while (i <= radius) {
+				weight *= ratio;
+				ratio *= ratio_step;
+				let off_v = step * f32(i);
+				let dl = spatial_device(local.xy - off_v).xy + at;
+				let dh = spatial_device(local.xy + off_v).xy + at;
+				let lo = textureSampleLevel(src, lin, dl * inv_size, 0.0);
+				let hi = textureSampleLevel(src, lin, dh * inv_size, 0.0);
+				sum += (lo + hi) * weight;
+				weights += 2.0 * weight;
+				i += 1;
+			}
+		} else {
+			var i = 1;
+			while (i <= radius) {
+				weight *= ratio;
+				ratio *= ratio_step;
+				let offset = step * f32(i);
+				sum += (spatial_sample_local_at(local.xy - offset, at) + spatial_sample_local_at(local.xy + offset, at)) * weight;
+				weights += 2.0 * weight;
+				i += 1;
+			}
+		}
 	}
 	return sum / max(weights, 1e-6);
 }

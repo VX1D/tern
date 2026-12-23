@@ -1,6 +1,19 @@
 // `color-field()` paint (field.rs): compiled into the primitive shader after
 // the `MAX_FIELD_ANCHORS` const field.rs prepends.
 
+fn field_anchor(at: u32, local: vec2f, color: ptr<function, vec4f>, weights: ptr<function, f32>) {
+	let anchor = data[at];
+	// The encoder admits only positive finite radii and resolves animation.
+	let d = local - anchor.xy;
+	let d2 = dot(d, d);
+	let r = anchor.z;
+	if d2 < r * r {
+		let w = smoothstep(0.0, 1.0, 1.0 - sqrt(d2) / r);
+		*color += data[at + 1u] * w;
+		*weights += w;
+	}
+}
+
 // Header: kind, anchor count, bins row, tiled. Anchors are center and radius
 // rows followed by a premultiplied color row; a fragment weighs only those
 // its bin lists.
@@ -18,18 +31,15 @@ fn color_field(base: u32, p: vec2f) -> vec4f {
 	while (i < list.y) {
 		// Reuse each packed bin row without variable-component storage reads.
 		let rows = data[list.x + i / 4u];
-		let count = min(4u, list.y - i);
-		var lane = 0u;
-		while (lane < count) {
-			let pair = select(rows.xy, rows.zw, lane >= 2u);
-			let at = u32(select(pair.x, pair.y, (lane & 1u) != 0u));
-			let anchor = data[at];
-			// The encoder admits only positive finite radii and resolves animation.
-			let center = anchor.xy;
-			let w = smoothstep(0.0, 1.0, clamp(1.0 - length(local - center) / anchor.z, 0.0, 1.0));
-			color += data[at + 1u] * w;
-			weights += w;
-			lane += 1u;
+		field_anchor(u32(rows.x), local, &color, &weights);
+		if i + 1u < list.y {
+			field_anchor(u32(rows.y), local, &color, &weights);
+		}
+		if i + 2u < list.y {
+			field_anchor(u32(rows.z), local, &color, &weights);
+		}
+		if i + 3u < list.y {
+			field_anchor(u32(rows.w), local, &color, &weights);
 		}
 		i += 4u;
 	}

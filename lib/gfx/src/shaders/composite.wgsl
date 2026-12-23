@@ -197,6 +197,9 @@ fn shade_comp(in: COut, c: Comp) -> vec4f {
 	let cov = select(source_cov, 1.0, mode == 2u) * comp_clip(in, c, px);
 	let mask = mask_alpha(c, lp);
 	let k = c.params.x * cov * mask;
+	if mode < 2u {
+		return color * k;
+	}
 	// Destination-out before the backdrop's mode-1 composite F·k over the
 	// destination D, so the pair leaves F·k + D·(1 - k): the filtered
 	// backdrop replaces the unfiltered one under the shape instead of lying
@@ -206,9 +209,8 @@ fn shade_comp(in: COut, c: Comp) -> vec4f {
 	let d = 1.0 - k * color.a;
 	let punch = select(0.0, clamp(k * (1.0 - color.a) / d, 0.0, 1.0), d > 1e-5);
 	let masked = mix(1.0, color.a * source_cov * c.params.x * mask, cov);
-	// The per-mode results are selected rather than branched to.
 	let alpha = select(punch, masked, mode == 2u);
-	return select(color * k, vec4f(0.0, 0.0, 0.0, alpha), mode >= 2u);
+	return vec4f(0.0, 0.0, 0.0, alpha);
 }
 
 @fragment

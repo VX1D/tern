@@ -579,6 +579,9 @@ fn glyph_blur(pr: Prim, local: vec2f, colored: bool) -> vec4f {
 	let radius = min(i32(ceil(3.0 * sigma / spacing)), 6);
 	let inv_sigma = 1.0 / sigma;
 	let step = spacing * ratio;
+	let inv_size = 1.0 / select(vec2f(textureDimensions(mono_atlas)), vec2f(textureDimensions(color_atlas)), colored);
+	let max_at = max(uv.zw - vec2f(0.5), vec2f(0.5));
+	let stride = spacing * inv_sigma;
 	var sum = vec4f(0.0);
 	if all(step == vec2f(1.0)) {
 		let base = floor(local - 0.5);
@@ -590,12 +593,30 @@ fn glyph_blur(pr: Prim, local: vec2f, colored: bool) -> vec4f {
 		// straddles the slot edge.
 		var y = lo.y;
 		while (y <= hi.y) {
-			let py = glyph_pair(y, phase.y, radius, spacing * inv_sigma);
-			var x = lo.x;
-			while (x <= hi.x) {
-				let px = glyph_pair(x, phase.x, radius, spacing * inv_sigma);
-				sum += glyph_sample(uv, center + vec2f(px.x, py.x), layer, colored) * (px.y * py.y);
-				x += 2;
+			let py = glyph_pair(y, phase.y, radius, stride);
+			let sy = center.y + py.x;
+			let ey = clamp(min(sy + 0.5, uv.w + 0.5 - sy), 0.0, 1.0);
+			if ey > 0.0 {
+				let ay = (uv.y + clamp(sy, 0.5, max_at.y)) * inv_size.y;
+				var row_sum = vec4f(0.0);
+				var x = lo.x;
+				while (x <= hi.x) {
+					let px = glyph_pair(x, phase.x, radius, stride);
+					let sx = center.x + px.x;
+					let ex = clamp(min(sx + 0.5, uv.z + 0.5 - sx), 0.0, 1.0);
+					if ex > 0.0 {
+						let ax = (uv.x + clamp(sx, 0.5, max_at.x)) * inv_size.x;
+						var samp: vec4f;
+						if colored {
+							samp = textureSampleLevel(color_atlas, lin, vec2f(ax, ay), layer, 0.0);
+						} else {
+							samp = vec4f(textureSampleLevel(mono_atlas, lin, vec2f(ax, ay), layer, 0.0).r);
+						}
+						row_sum += samp * (ex * px.y);
+					}
+					x += 2;
+				}
+				sum += row_sum * (ey * py.y);
 			}
 			y += 2;
 		}
@@ -603,29 +624,55 @@ fn glyph_blur(pr: Prim, local: vec2f, colored: bool) -> vec4f {
 		// Scaled or sparse taps need their original bilinear footprints.
 		let first = clamp(floor((vec2f(-0.5) - local) / step), vec2f(-f32(radius)), vec2f(f32(radius + 1)));
 		let last = clamp(ceil((uv.zw + vec2f(0.5) - local) / step), vec2f(-f32(radius + 1)), vec2f(f32(radius)));
-		let lo = vec2i(first);
-		let hi = vec2i(last);
+		// The outward rounding can add a transparent row or column on
+		// either side. Test the endpoints in glyph_sample's coordinates.
+		var lo = vec2i(first);
+		var hi = vec2i(last);
+		lo += select(vec2i(0), vec2i(1), local + first * step < vec2f(-0.5));
+		hi -= select(vec2i(0), vec2i(1), local + last * step > uv.zw + vec2f(0.5));
 		var y = lo.y;
 		while (y <= hi.y) {
-			let dy = f32(y) * spacing * inv_sigma;
+			let dy = f32(y) * stride;
 			let wy = exp(-0.5 * dy * dy);
-			var x = lo.x;
-			while (x <= hi.x) {
-				let delta = vec2f(f32(x), f32(y)) * spacing;
-				let dx = f32(x) * spacing * inv_sigma;
-				let weight = wy * exp(-0.5 * dx * dx);
-				sum += glyph_sample(uv, local + delta * ratio, layer, colored) * weight;
-				x += 1;
+			let sy = local.y + f32(y) * step.y;
+			let ey = clamp(min(sy + 0.5, uv.w + 0.5 - sy), 0.0, 1.0);
+			if ey > 0.0 {
+				let ay = (uv.y + clamp(sy, 0.5, max_at.y)) * inv_size.y;
+				var row_sum = vec4f(0.0);
+				var x = lo.x;
+				while (x <= hi.x) {
+					let sx = local.x + f32(x) * step.x;
+					let ex = clamp(min(sx + 0.5, uv.z + 0.5 - sx), 0.0, 1.0);
+					if ex > 0.0 {
+						let dx = f32(x) * stride;
+						let wx = exp(-0.5 * dx * dx);
+						let ax = (uv.x + clamp(sx, 0.5, max_at.x)) * inv_size.x;
+						var samp: vec4f;
+						if colored {
+							samp = textureSampleLevel(color_atlas, lin, vec2f(ax, ay), layer, 0.0);
+						} else {
+							samp = vec4f(textureSampleLevel(mono_atlas, lin, vec2f(ax, ay), layer, 0.0).r);
+						}
+						row_sum += samp * (ex * wx);
+					}
+					x += 1;
+				}
+				sum += row_sum * (ey * wy);
 			}
 			y += 1;
 		}
 	}
-	// The weights are separable, so their sum is one axis's sum squared.
-	var axis = 0.0;
-	var x = -radius;
+	// Symmetric Gaussian axis sum: 1 + 2 * sum_{x=1..radius} exp(-0.5 * (x*stride)^2)
+	var axis = 1.0;
+	var wx = 1.0;
+	let r1 = exp(-0.5 * stride * stride);
+	let r2 = r1 * r1;
+	var wr = r1;
+	var x = 1;
 	while (x <= radius) {
-		let dx = f32(x) * spacing * inv_sigma;
-		axis += exp(-0.5 * dx * dx);
+		wx *= wr;
+		wr *= r2;
+		axis += 2.0 * wx;
 		x += 1;
 	}
 	return sum / max(axis * axis, 1e-6);
